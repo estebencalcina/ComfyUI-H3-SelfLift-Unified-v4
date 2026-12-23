@@ -147,13 +147,16 @@ class H3SceneProject:
             'project_name': ('STRING', {'default': 'H3_SelfLift'}),
             'run_mode': (RUN_MODES, {'default': 'ALL SCENES'}),
             'selected_scene': ('INT', {'default': 1, 'min': 1, 'max': 8}),
+            'reference_image_1': ('IMAGE', {'rawLink': True, 'tooltip': 'Optional visual reference for every scene.'}),
+            'reference_image_2': ('IMAGE', {'rawLink': True, 'tooltip': 'Optional second visual reference for every scene.'}),
+            'reference_image_3': ('IMAGE', {'rawLink': True, 'tooltip': 'Optional third visual reference for every scene.'}),
         }}
     RETURN_TYPES = ('IMAGE', 'AUDIO')
     RETURN_NAMES = ('film_images', 'film_audio')
     FUNCTION = 'build'
     CATEGORY = 'H3 SelfLift Unified'
 
-    def build(self, model, clip, video_vae, audio_vae, scenes, width, height, steps, transition_step, lowres_scale, cfg, seed, context_mode, context_frames, overlap_frames, upscaler_model, mods=None, project_name='H3_SelfLift', run_mode='ALL SCENES', selected_scene=1):
+    def build(self, model, clip, video_vae, audio_vae, scenes, width, height, steps, transition_step, lowres_scale, cfg, seed, context_mode, context_frames, overlap_frames, upscaler_model, mods=None, project_name='H3_SelfLift', run_mode='ALL SCENES', selected_scene=1, reference_image_1=None, reference_image_2=None, reference_image_3=None):
         from comfy_execution.graph_utils import GraphBuilder
         import nodes
         entries = parse_scenes(scenes)
@@ -181,18 +184,26 @@ class H3SceneProject:
         g = GraphBuilder()
         sampler = g.node('KSamplerSelect', id='euler', sampler_name='euler')
         sigmas = g.node('BasicScheduler', id='schedule', model=model, scheduler='simple', steps=steps, denoise=1.0)
+        # Keep raw graph links: disabled or unconnected optional inputs are omitted.
+        external_refs = [ref for ref in (reference_image_1, reference_image_2, reference_image_3) if ref is not None]
         previous = None
         film = None
         for idx,(frames,prompt) in enumerate(entries):
             p = f'scene_{idx+1}'
             kw = dict(clip=clip, prompt=prompt, width=width, height=height, length=frames, vae=video_vae, audio_vae=audio_vae, codec_pruning='default', drop_rate=66, vlm_drop=True, picture_size='Adjusted (CodecOPSD)', video_size='Adjusted (CodecOPSD)', vlm_precision='bf16')
+            # Retain the previous-frame reference as slot 0, then append external
+            # references to contiguous slots without overwriting scene continuity.
+            image_refs = []
             if previous is not None and context_mode != 'none':
                 tail = g.node('H3UnifiedV4Tail', id=p+'_context', images=previous[0], audio=previous[1], context_frames=context_frames)
                 if context_mode == 'last_frame':
-                    kw['ref_images.ref_image_0'] = tail.out(0)
+                    image_refs.append(tail.out(0))
                 else:
                     kw['ref_videos.ref_video_0'] = tail.out(1)
                     kw['ref_video_audios.ref_video_audio_0'] = tail.out(2)
+            image_refs.extend(external_refs)
+            for ref_idx, ref in enumerate(image_refs):
+                kw[f'ref_images.ref_image_{ref_idx}'] = ref
             enc = g.node('CodecOPSDRef2VAEncode', id=p+'_encode', **kw)
             positive = enc.out(0)
             if mods is not None:
